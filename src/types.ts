@@ -1,6 +1,7 @@
 export type Theme = 'paper' | 'light' | 'dark';
 export type FontStyle = 'sans' | 'serif';
 export type ViewMode = 'read' | 'edit';
+export type EditorMode = 'live' | 'source';
 export type DocumentKind = 'md' | 'pdf' | 'word';
 
 export interface MarkdownDocument {
@@ -29,4 +30,5 @@ export interface StoredState {
   documents: MarkdownDocument[];
   currentId: string | null;
   settings: ReaderSettings;
+  markdownRules: import('./markdown-rules').MarkdownRule[];
 }

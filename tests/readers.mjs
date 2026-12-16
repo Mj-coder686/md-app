@@ -42,6 +42,13 @@ async function wordFixture() {
   return zip.generateAsync({ type: 'nodebuffer' });
 }
 
+
+async function replaceEditorContent(page, content) {
+  await page.locator('#markdown-editor-input').click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.insertText(content);
+}
+
 const browser = await chromium.launch({ executablePath, headless: true });
 try {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: 'zh-CN' });
@@ -103,7 +110,38 @@ try {
   await page.waitForFunction(() => window.scrollY > 1000);
   assert.equal(await page.locator('[data-text-size]').textContent(), '125%');
   await page.click('[data-action="toggle-mode"]');
-  await page.fill('#markdown-editor', legacyContent + '\n保留 MD 编辑功能。');
+  const editedContent = legacyContent + '\nTODO: 立即应用\n\n保留 MD 编辑功能。';
+  await replaceEditorContent(page, editedContent);
+  await page.keyboard.press('Control+Home');
+  await page.waitForFunction(() => document.querySelectorAll('#markdown-editor .cm-md-heading').length > 0);
+  console.log('Checking live preview and regex rules…');
+  assert.ok(await page.locator('#markdown-editor .cm-md-heading').count() > 0, 'Live preview must render headings');
+  assert.ok(await page.locator('#markdown-editor .cm-md-marker-hidden').count() > 0, 'Live preview must hide markers outside the cursor line');
+  const headingLine = page.locator('.cm-line').filter({ hasText: '原来的 MD' }).first();
+  await headingLine.click();
+  assert.equal(await headingLine.locator('.cm-md-marker-hidden').count(), 0, 'The cursor line must expose Markdown markers');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await headingLine.locator('.cm-md-marker-hidden').count() > 0, 'Moving the cursor must hide markers again');
+  await page.click('[data-action="editor-mode"][data-editor-mode="source"]');
+  assert.equal(await page.locator('#markdown-editor .cm-md-marker-hidden').count(), 0, 'Source mode must expand every syntax marker');
+  assert.ok(await page.locator('#markdown-editor .cm-md-marker-source').count() > 0, 'Source mode must highlight matched syntax boundaries');
+  await page.click('[data-action="editor-mode"][data-editor-mode="live"]');
+  await page.click('[data-action="regex-settings"]');
+  await page.waitForSelector('.regex-panel');
+  const defaultRuleCount = await page.locator('.regex-rule').count();
+  assert.ok(defaultRuleCount >= 9, 'Built-in Markdown regex rules must be editable');
+  await page.locator('[data-add-rule]').click();
+  const newRule = page.locator('[data-rule-row]').last();
+  await newRule.locator('[data-rule-name]').fill('待办标记');
+  await newRule.locator('[data-rule-style]').selectOption('bold');
+  await newRule.locator('[data-rule-pattern]').fill('(?<mark>TODO:)(?<content>.*)');
+  await page.locator('[data-save-rules]').click();
+  await page.waitForSelector('.regex-panel', { state: 'detached' });
+  await page.waitForFunction(expected => JSON.parse(localStorage.getItem('md-reader-state-v1')).markdownRules.length === expected, defaultRuleCount + 1);
+  await page.locator('.cm-content').click();
+  await page.keyboard.press('Control+End');
+  await page.waitForFunction(() => [...document.querySelectorAll('.cm-line')].some(line => line.textContent.includes('立即应用') && line.querySelector('.cm-md-bold')));
   await page.click('[data-view="library"]');
   await page.waitForSelector('.document-list');
   await page.reload(); await page.click('[data-open-doc="legacy-md"]');
@@ -275,5 +313,5 @@ try {
   await page.click('[data-open-doc="legacy-md"]'); await page.waitForSelector('#markdown-body h1');
   assert.ok(await page.locator('#markdown-body').evaluate(body => parseFloat(getComputedStyle(body).fontSize)) >= 17);
   assert.deepEqual(errors, []); assert.deepEqual(external, []);
-  console.log('PASS: MD migration/editing, invalid font recovery, PDF pixels/cache/swipe/pinch, Word images/pinch/search, offline positions, duplicates and quota rollback; desk layouts 320–1100px, aligned covers, long names, keyboard resume, theme persistence and font controls; no external requests or browser errors.');
+  console.log('PASS: MD migration/editing/live preview/regex rules, invalid font recovery, PDF pixels/cache/swipe/pinch, Word images/pinch/search, offline positions, duplicates and quota rollback; desk layouts 320–1100px, aligned covers, long names, keyboard resume, theme persistence and font controls; no external requests or browser errors.');
 } finally { await browser.close(); }

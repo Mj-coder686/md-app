@@ -3,11 +3,20 @@ import { libraryView } from './library-view';
 import { bindTextZoom } from './text-zoom';
 import 'katex/dist/katex.min.css';
 import 'highlight.js/styles/github-dark-dimmed.css';
-import type { DocumentKind, FontStyle, MarkdownDocument, StoredState, Theme, ViewMode } from './types';
+import type { DocumentKind, EditorMode, FontStyle, MarkdownDocument, StoredState, Theme, ViewMode } from './types';
 import { loadState, saveState, saveMetadata, loadDocumentData } from './store';
 import { readDocument, MAX_FILE_BYTES } from './import-document';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { decorateRenderedMarkdown, renderMarkdown, type TocEntry } from './markdown';
+import { mountMarkdownEditor, type MarkdownEditorHandle } from './markdown-editor';
+import {
+  cloneDefaultMarkdownRules,
+  markdownRuleError,
+  markdownStyleOptions,
+  newMarkdownRule,
+  type MarkdownRule,
+  type MarkdownRuleStyle
+} from './markdown-rules';
 
 const SAMPLE = `# 欢迎使用轻阅
 
@@ -66,11 +75,13 @@ const fileInput = document.querySelector<HTMLInputElement>('#file-input')!;
 let state: StoredState;
 let view: 'library' | 'reader' | 'settings' = 'library';
 let mode: ViewMode = 'read';
+let editMode: EditorMode = 'live';
 let toc: TocEntry[] = [];
 let searchTerm = '';
 let saveTimer = 0;
 let category: 'all' | DocumentKind = 'all';
 let cleanupReader: (() => void) | undefined;
+let markdownEditor: MarkdownEditorHandle | undefined;
 let renderGeneration = 0;
 let importing = false;
 let ready = false;
@@ -110,6 +121,7 @@ function render(): void {
   restoringPosition = false;
   renderGeneration++;
   cleanupReader?.(); cleanupReader = undefined;
+  markdownEditor?.destroy(); markdownEditor = undefined;
   applyAppearance();
   if (view === 'library') renderLibrary();
   else if (view === 'settings') renderSettings();
@@ -141,11 +153,16 @@ async function renderReader(): Promise<void> {
     return;
   }
   const isWord = doc.kind === 'word';
+  const isEditing = mode === 'edit';
   restoringPosition = mode === 'read';
-  app.innerHTML = `<div class="reader-shell ${mode === 'edit' ? 'editing' : ''}">
-    <header class="reader-bar"><button class="icon-button bare" data-view="library" aria-label="返回">${icons.back}</button><div class="reader-title"><strong>${escapeHtml(doc.name)}</strong><small>${mode === 'edit' ? '正在编辑' : `${isWord ? 'Word' : 'MD'} · 离线阅读`}</small></div><div class="reader-tools"><button class="icon-button bare" data-action="search" aria-label="搜索">${icons.search}</button><button class="icon-button bare" data-action="toc" aria-label="目录">${icons.toc}</button>${isWord ? '' : `<button class="icon-button bare" data-action="toggle-mode" aria-label="${mode === 'read' ? '编辑' : '阅读'}">${mode === 'read' ? icons.edit : icons.eye}</button>`}</div></header>
-    <div id="search-bar" class="search-bar ${searchTerm ? 'visible' : ''}"><span>${icons.search}</span><input id="search-input" placeholder="在文档中查找" value="${escapeHtml(searchTerm)}"><button data-action="close-search">${icons.close}</button></div>
-    ${mode === 'read' ? '<main id="markdown-body" class="markdown-body"></main>' : `<main class="editor-area"><input id="doc-name" class="doc-name-input" value="${escapeHtml(doc.name)}" aria-label="文档名"><textarea id="markdown-editor" spellcheck="false" aria-label="Markdown 编辑器">${escapeHtml(doc.content)}</textarea><div class="editor-status"><span>Markdown</span><span id="char-count">${doc.content.length} 字符</span></div></main>`}
+  const modeLabel = editMode === 'live' ? '即时渲染' : '源码模式';
+  const headerTools = isEditing
+    ? `<div class="editor-mode-switch" role="group" aria-label="编辑视图"><button type="button" class="editor-mode-button ${editMode === 'live' ? 'active' : ''}" data-action="editor-mode" data-editor-mode="live" aria-pressed="${editMode === 'live'}">即时</button><button type="button" class="editor-mode-button ${editMode === 'source' ? 'active' : ''}" data-action="editor-mode" data-editor-mode="source" aria-pressed="${editMode === 'source'}">源码</button></div><button type="button" class="icon-button bare regex-button" data-action="regex-settings" aria-label="编辑正则规则" title="正则规则"><span>.*</span></button><button type="button" class="icon-button bare" data-action="toggle-mode" aria-label="阅读">${icons.eye}</button>`
+    : `<button type="button" class="icon-button bare" data-action="search" aria-label="搜索">${icons.search}</button><button type="button" class="icon-button bare" data-action="toc" aria-label="目录">${icons.toc}</button>${isWord ? '' : `<button type="button" class="icon-button bare" data-action="toggle-mode" aria-label="编辑">${icons.edit}</button>`}`;
+  app.innerHTML = `<div class="reader-shell ${isEditing ? 'editing' : ''}">
+    <header class="reader-bar"><button class="icon-button bare" data-view="library" aria-label="返回">${icons.back}</button><div class="reader-title"><strong>${escapeHtml(doc.name)}</strong><small>${isEditing ? `正在编辑 · ${modeLabel}` : `${isWord ? 'Word' : 'MD'} · 离线阅读`}</small></div><div class="reader-tools">${headerTools}</div></header>
+    ${mode === 'read' ? `<div id="search-bar" class="search-bar ${searchTerm ? 'visible' : ''}"><span>${icons.search}</span><input id="search-input" placeholder="在文档中查找" value="${escapeHtml(searchTerm)}"><button type="button" data-action="close-search">${icons.close}</button></div>` : ''}
+    ${mode === 'read' ? '<main id="markdown-body" class="markdown-body"></main>' : `<main class="editor-area"><input id="doc-name" class="doc-name-input" value="${escapeHtml(doc.name)}" aria-label="文档名"><div id="markdown-editor" class="markdown-editor-host"></div><div class="editor-status"><span id="editor-mode-label">${modeLabel}</span><span id="char-count">${doc.content.length} 字符</span></div></main>`}
     <div id="drawer-root"></div>
     ${mode === 'read' ? '<footer class="reading-controls text-controls"><button data-text-zoom="-1" aria-label="缩小">A−</button><span data-text-size></span><button data-text-zoom="1" aria-label="放大">A＋</button><small>双指缩放 · 记住位置</small></footer>' : ''}
     <div id="toast" class="toast"></div>
@@ -164,6 +181,20 @@ async function renderReader(): Promise<void> {
       if (!searchTerm) window.scrollTo(0, savedScrollY);
       restoringPosition = false;
     });
+  } else {
+    const host = document.querySelector<HTMLElement>('#markdown-editor');
+    if (host) {
+      markdownEditor = mountMarkdownEditor(host, {
+        value: doc.content,
+        rules: state.markdownRules,
+        mode: editMode,
+        onChange: length => {
+          const count = document.querySelector('#char-count');
+          if (count) count.textContent = `${length} 字符`;
+          scheduleEditorSave();
+        }
+      });
+    }
   }
 }
 
@@ -202,14 +233,15 @@ function bindCommonEvents(): void {
 function bindReaderEvents(): void {
   bindCommonEvents();
   document.querySelector('[data-action="toggle-mode"]')?.addEventListener('click', async () => { if (mode === 'edit') await flushEditor(); else recordPosition(); mode = mode === 'read' ? 'edit' : 'read'; render(); });
+  document.querySelectorAll<HTMLButtonElement>('[data-action="editor-mode"]').forEach(button => {
+    button.addEventListener('click', () => setEditMode(button.dataset.editorMode as EditorMode));
+  });
+  document.querySelector('[data-action="regex-settings"]')?.addEventListener('click', openRegexPanel);
   document.querySelector('[data-action="search"]')?.addEventListener('click', () => { document.querySelector('#search-bar')?.classList.add('visible'); document.querySelector<HTMLInputElement>('#search-input')?.focus(); });
   document.querySelector('[data-action="close-search"]')?.addEventListener('click', () => { searchTerm = ''; render(); });
   document.querySelector<HTMLInputElement>('#search-input')?.addEventListener('input', event => { searchTerm = (event.target as HTMLInputElement).value; const body = document.querySelector<HTMLElement>('#markdown-body'); if (body) void rerenderSearch(body); });
   document.querySelector('[data-action="toc"]')?.addEventListener('click', openToc);
-  const editor = document.querySelector<HTMLTextAreaElement>('#markdown-editor');
-  editor?.addEventListener('input', () => { document.querySelector('#char-count')!.textContent = `${editor.value.length} 字符`; window.clearTimeout(saveTimer); saveTimer = window.setTimeout(flushEditor, 450); });
-  editor?.addEventListener('keydown', handleEditorKeys);
-  document.querySelector<HTMLInputElement>('#doc-name')?.addEventListener('input', () => { window.clearTimeout(saveTimer); saveTimer = window.setTimeout(flushEditor, 450); });
+  document.querySelector<HTMLInputElement>('#doc-name')?.addEventListener('input', scheduleEditorSave);
 }
 
 async function rerenderSearch(body: HTMLElement): Promise<void> {
@@ -252,22 +284,151 @@ function openToc(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-heading]').forEach(button => button.addEventListener('click', () => { document.getElementById(button.dataset.heading!)?.scrollIntoView({ behavior:'smooth', block:'start' }); root.innerHTML=''; }));
 }
 
-function handleEditorKeys(event: KeyboardEvent): void {
-  const editor = event.currentTarget as HTMLTextAreaElement;
-  if (event.key === 'Tab') {
-    event.preventDefault();
-    const start = editor.selectionStart;
-    editor.setRangeText('  ', start, editor.selectionEnd, 'end');
-    editor.dispatchEvent(new Event('input'));
-  }
+function regexRuleRow(rule: MarkdownRule, index: number): string {
+  const styles = markdownStyleOptions
+    .map(option => `<option value="${option.value}" ${option.value === rule.style ? 'selected' : ''}>${escapeHtml(option.label)}</option>`)
+    .join('');
+  return `<section class="regex-rule" data-rule-row data-rule-id="${escapeHtml(rule.id)}">
+    <header class="regex-rule-head"><span class="regex-rule-number">${String(index + 1).padStart(2, '0')}</span><button type="button" class="icon-button bare regex-rule-delete" data-delete-rule="${index}" aria-label="删除规则 ${escapeHtml(rule.name || '未命名规则')}">${icons.trash}</button></header>
+    <label class="regex-field"><span>规则名称</span><input data-rule-name value="${escapeHtml(rule.name)}" maxlength="80" autocomplete="off" placeholder="例如：加粗"></label>
+    <label class="regex-field"><span>渲染样式</span><select data-rule-style>${styles}</select></label>
+    <label class="regex-field"><span>正则表达式</span><textarea data-rule-pattern rows="2" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="(?&lt;content&gt;...)">${escapeHtml(rule.pattern)}</textarea></label>
+    <p class="regex-error" data-rule-error hidden></p>
+  </section>`;
+}
+
+function collectRegexRules(root: HTMLElement): MarkdownRule[] {
+  return [...root.querySelectorAll<HTMLElement>('[data-rule-row]')].map((row, index) => ({
+    id: row.dataset.ruleId || `rule-${Date.now().toString(36)}-${index}`,
+    name: row.querySelector<HTMLInputElement>('[data-rule-name]')?.value.trim() || '未命名规则',
+    style: (row.querySelector<HTMLSelectElement>('[data-rule-style]')?.value || 'bold') as MarkdownRuleStyle,
+    pattern: row.querySelector<HTMLTextAreaElement>('[data-rule-pattern]')?.value ?? ''
+  }));
+}
+
+function openRegexPanel(): void {
+  if (mode !== 'edit' || !markdownEditor) return;
+  const root = document.querySelector<HTMLDivElement>('#drawer-root');
+  if (!root) return;
+  (document.activeElement as HTMLElement | null)?.blur();
+  root.innerHTML = `<div class="drawer-backdrop" data-close-regex></div>
+    <aside class="regex-panel" role="dialog" aria-modal="true" aria-labelledby="regex-panel-title">
+      <header class="regex-panel-head"><div><small>Markdown 编辑</small><h2 id="regex-panel-title">正则规则</h2></div><button type="button" class="icon-button bare" data-close-regex aria-label="关闭">${icons.close}</button></header>
+      <div class="regex-panel-body">
+        <p class="regex-help">规则逐行匹配当前文档，只填表达式本体，不需要 /.../。使用命名分组 <code>(?&lt;content&gt;...)</code> 指定要显示并套用样式的内容；匹配范围内 content 之外的符号会在即时渲染中隐身、在源码模式中高亮。没有 content 分组时，整段匹配都会套用样式且不隐藏符号。围栏代码块规则匹配 <code>\`\`\`</code> 或 <code>~~~</code> 行，中间内容自动按代码块渲染。</p>
+        <div id="regex-rule-list" class="regex-rule-list"></div>
+        <button type="button" class="regex-add" data-add-rule>${icons.plus}<span>新增规则</span></button>
+      </div>
+      <footer class="regex-panel-foot">
+        <button type="button" class="regex-reset" data-reset-rules>恢复默认</button>
+        <button type="button" class="regex-save" data-save-rules>保存并应用</button>
+      </footer>
+    </aside>`;
+
+  const list = root.querySelector<HTMLElement>('#regex-rule-list')!;
+  const renderList = (rules: readonly MarkdownRule[]): void => {
+    list.innerHTML = rules.length
+      ? rules.map((rule, index) => regexRuleRow(rule, index)).join('')
+      : '<p class="regex-empty">还没有规则，点击「新增规则」开始配置。</p>';
+  };
+
+  const close = (): void => {
+    document.removeEventListener('keydown', onKey);
+    root.innerHTML = '';
+  };
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape') close();
+  };
+  document.addEventListener('keydown', onKey);
+  root.querySelectorAll('[data-close-regex]').forEach(element => element.addEventListener('click', close));
+
+  list.addEventListener('click', event => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-delete-rule]');
+    if (!button) return;
+    const index = Number(button.dataset.deleteRule);
+    const rules = collectRegexRules(root);
+    rules.splice(index, 1);
+    renderList(rules);
+  });
+
+  root.querySelector('[data-add-rule]')?.addEventListener('click', () => {
+    const rules = collectRegexRules(root);
+    rules.push(newMarkdownRule());
+    renderList(rules);
+    const last = list.querySelector<HTMLElement>('.regex-rule:last-child');
+    last?.scrollIntoView({ block: 'nearest' });
+    last?.querySelector<HTMLInputElement>('[data-rule-name]')?.focus();
+  });
+
+  root.querySelector('[data-reset-rules]')?.addEventListener('click', () => {
+    renderList(cloneDefaultMarkdownRules());
+    showToast('已载入默认规则，点击「保存并应用」后生效。');
+  });
+
+  root.querySelector('[data-save-rules]')?.addEventListener('click', async event => {
+    const rules = collectRegexRules(root);
+    const rows = [...root.querySelectorAll<HTMLElement>('[data-rule-row]')];
+    let firstInvalid: HTMLElement | undefined;
+    rows.forEach((row, index) => {
+      const rule = rules[index];
+      const error = rule ? markdownRuleError(rule) : '规则数据缺失。';
+      const errorBox = row.querySelector<HTMLElement>('[data-rule-error]');
+      const pattern = row.querySelector<HTMLTextAreaElement>('[data-rule-pattern]');
+      row.classList.toggle('invalid', Boolean(error));
+      if (errorBox) {
+        errorBox.textContent = error ?? '';
+        errorBox.hidden = !error;
+      }
+      pattern?.setAttribute('aria-invalid', String(Boolean(error)));
+      if (error && !firstInvalid) firstInvalid = pattern ?? row;
+    });
+    if (firstInvalid) {
+      firstInvalid.focus();
+      showToast('请先修正标红的正则表达式。');
+      return;
+    }
+    const button = event.currentTarget as HTMLButtonElement;
+    button.disabled = true;
+    state.markdownRules = rules;
+    await persist();
+    markdownEditor?.setRules(state.markdownRules);
+    close();
+    showToast('正则规则已保存并应用。');
+  });
+
+  renderList(state.markdownRules);
+}
+
+function scheduleEditorSave(): void {
+  window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => {
+    if (markdownEditor?.composing) { scheduleEditorSave(); return; }
+    void flushEditor();
+  }, 450);
+}
+
+function setEditMode(next: EditorMode): void {
+  if (editMode === next) return;
+  editMode = next;
+  markdownEditor?.setMode(next);
+  document.querySelectorAll<HTMLButtonElement>('[data-action="editor-mode"]').forEach(button => {
+    const active = button.dataset.editorMode === next;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  const label = document.querySelector<HTMLElement>('#editor-mode-label');
+  if (label) label.textContent = next === 'live' ? '即时渲染' : '源码模式';
+  const subtitle = document.querySelector<HTMLElement>('.reader-title small');
+  if (subtitle) subtitle.textContent = `正在编辑 · ${next === 'live' ? '即时渲染' : '源码模式'}`;
+  markdownEditor?.focus();
 }
 
 async function flushEditor(): Promise<void> {
   const doc = currentDocument();
-  const editor = document.querySelector<HTMLTextAreaElement>('#markdown-editor');
+  const editor = markdownEditor;
   const name = document.querySelector<HTMLInputElement>('#doc-name');
   if (!doc || !editor || !name) return;
-  doc.content = editor.value;
+  doc.content = editor.getValue();
   doc.name = name.value.trim() || '未命名.md';
   doc.updatedAt = new Date().toISOString();
   await persist();

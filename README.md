@@ -2,7 +2,7 @@
 
 一个用于手机本地阅读的轻量工具，支持 **PDF、Word（.docx）和 Markdown**。无需登录，导入的文件保存在本机，断网也能继续阅读。
 
-[查看 1.4 测试版与下载附件](https://github.com/Mj-coder686/md-app/releases/tag/v1.4.0) · [更新说明](CHANGELOG.md)
+[查看 1.5 测试版与下载附件](https://github.com/Mj-coder686/md-app/releases/tag/v1.5.0) · [更新说明](CHANGELOG.md)
 
 旧 1.2 安装包被用户的小米手机管家标记为 `a.gray.BulimiaTGen.f`。目前不能确认误报，也尚未验证新包是否被该引擎放行。如果手机仍提示高风险，请先不要绕过提示安装。1.3 使用关闭调试标记的 release 构建，沿用旧证书以兼容覆盖升级。
 
@@ -27,6 +27,15 @@
 
 ![手机文档架](assets/library-1.4.png)
 
+## Markdown 即时编辑
+
+点击阅读页顶部的编辑按钮进入编辑态。编辑区底层仍是原始 Markdown 纯文本，顶部可在「即时」和「源码」之间切换：
+
+- **即时**：按正则规则实时渲染标题、加粗、引用、代码等样式。非光标行的语法符号会隐藏（保留字符占位）；光标所在行或选中的行会展开原始符号，方便直接修改 `#`、`**`、反引号等标记。
+- **源码**：强制展开全部语法符号，并用浅色背景标出正则匹配到的符号边界。
+- **`.*` 规则面板**：修改、新增或删除解析规则（规则名称、正则表达式、渲染样式），保存后立即刷新编辑器。规则使用 `(?<content>...)` 命名分组标记保留内容，其余匹配部分按语法符号处理；规则和设置保存在本机，旧文档无需迁移。
+- 输入法组合输入期间不会重建编辑器装饰，光标移动和普通输入只重算可见行；代码块围栏状态按改动行增量更新。
+
 ## 使用
 
 1. 在测试版页面下载 `Qingyue.apk`。同一证书支持覆盖升级并保留本机文档和设置；手机仍报高风险时请暂停安装。
@@ -37,7 +46,7 @@ Word 暂支持 `.docx`，旧 `.doc` 请先另存为 `.docx` 或 PDF。Word 以�
 
 ## 开发与验证
 
-项目使用 TypeScript、Vite 和 Capacitor；PDF 基于 [PDF.js](https://github.com/mozilla/pdf.js)，DOCX 基于 [Mammoth](https://github.com/mwilliamson/mammoth.js)，Markdown 使用 Marked、DOMPurify、KaTeX 和 Highlight.js。
+项目使用 TypeScript、Vite 和 Capacitor；PDF 基于 [PDF.js](https://github.com/mozilla/pdf.js)，DOCX 基于 [Mammoth](https://github.com/mwilliamson/mammoth.js)，Markdown 阅读使用 Marked、DOMPurify、KaTeX 和 Highlight.js，Markdown 即时编辑使用 CodeMirror 6。
 
 ```sh
 npm ci

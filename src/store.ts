@@ -1,4 +1,5 @@
 import type { MarkdownDocument, ReaderSettings, StoredState } from './types';
+import { cloneDefaultMarkdownRules, normalizeMarkdownRules } from './markdown-rules';
 const STATE_KEY = 'md-reader-state-v1';
 const DOCS_DB = 'md-reader-documents';
 const STORE = 'documents';
@@ -8,6 +9,7 @@ interface StateMeta {
   documents: Array<Omit<MarkdownDocument, 'content' | 'data'>>;
   currentId: string | null;
   settings: ReaderSettings;
+  markdownRules?: unknown;
 }
 let saved = new Map<string, { content: string }>();
 let queue: Promise<void> = Promise.resolve();
@@ -34,18 +36,18 @@ function openDatabase(): Promise<IDBDatabase> {
 export function saveMetadata(state: StoredState): void {
   const meta: StateMeta = {
     documents: state.documents.map(({ content: _content, data: _data, ...doc }) => doc),
-    currentId: state.currentId, settings: state.settings
+    currentId: state.currentId, settings: state.settings, markdownRules: state.markdownRules
   };
   localStorage.setItem(STATE_KEY, JSON.stringify(meta));
 }
 export async function loadState(): Promise<StoredState> {
-  let meta: StateMeta = { documents: [], currentId: null, settings: { ...defaultSettings } };
+  let meta: StateMeta = { documents: [], currentId: null, settings: { ...defaultSettings }, markdownRules: cloneDefaultMarkdownRules() };
   try {
     const raw = localStorage.getItem(STATE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<StateMeta>;
       meta = { documents: Array.isArray(parsed.documents) ? parsed.documents : [], currentId: parsed.currentId ?? null,
-        settings: { ...defaultSettings, ...(parsed.settings ?? {}) } };
+        settings: { ...defaultSettings, ...(parsed.settings ?? {}) }, markdownRules: parsed.markdownRules };
     }
   } catch { /* recover from the content database below */ }
   // Older settings clicks could save NaN as null; preserve the documents and repair only the size.
@@ -63,7 +65,7 @@ export async function loadState(): Promise<StoredState> {
   const metadata = new Map(meta.documents.map(doc => [doc.id, doc]));
   const documents: MarkdownDocument[] = docs.map(doc => ({ ...doc, ...metadata.get(doc.id), kind: doc.kind ?? 'md' }));
   for (const doc of meta.documents) if (!byId.has(doc.id)) documents.push({ ...doc, kind: doc.kind ?? 'md', content: '' });
-  return { documents, currentId: meta.currentId, settings: meta.settings };
+  return { documents, currentId: meta.currentId, settings: meta.settings, markdownRules: normalizeMarkdownRules(meta.markdownRules) };
 }
 export function saveState(state: StoredState): Promise<void> {
   const docs = state.documents.map(doc => ({ ...doc }));
