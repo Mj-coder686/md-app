@@ -3,7 +3,7 @@ import { libraryView } from './library-view';
 import { bindTextZoom } from './text-zoom';
 import 'katex/dist/katex.min.css';
 import 'highlight.js/styles/github-dark-dimmed.css';
-import type { DocumentKind, EditorMode, FontStyle, MarkdownDocument, StoredState, Theme, ViewMode } from './types';
+import type { DocumentKind, EditorMode, FontStyle, MarkdownDocument, StoredState, Theme, ViewMode, SortMode, ViewLayout, ReaderSettings } from './types';
 import { loadState, saveState, saveMetadata, loadDocumentData } from './store';
 import { readDocument, MAX_FILE_BYTES } from './import-document';
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -80,6 +80,8 @@ let toc: TocEntry[] = [];
 let searchTerm = '';
 let saveTimer = 0;
 let category: 'all' | DocumentKind = 'all';
+let sortMode: SortMode = 'time';
+let viewLayout: ViewLayout = 'grid';
 let cleanupReader: (() => void) | undefined;
 let markdownEditor: MarkdownEditorHandle | undefined;
 let renderGeneration = 0;
@@ -100,9 +102,32 @@ function applyAppearance(): void {
   document.documentElement.dataset.theme = state.settings.theme;
   document.documentElement.dataset.font = state.settings.fontStyle;
   document.documentElement.style.setProperty('--reader-size', `${state.settings.fontSize}px`);
+  document.documentElement.style.setProperty('--code-size', `${state.settings.codeFontSize}px`);
+  document.documentElement.style.setProperty('--csv-size', `${state.settings.csvFontSize}px`);
   document.documentElement.dataset.width = state.settings.lineWidth;
-  const dark = state.settings.theme === 'dark';
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#20211F' : state.settings.theme === 'paper' ? '#F7F4EE' : '#FFFFFF');
+  document.documentElement.dataset.lineHeight = state.settings.lineHeight;
+
+  // Apply custom colors if set
+  if (state.settings.customBackground) {
+    document.documentElement.style.setProperty('--custom-bg', state.settings.customBackground);
+  }
+  if (state.settings.customAccent) {
+    document.documentElement.style.setProperty('--custom-accent', state.settings.customAccent);
+  }
+
+  const dark = state.settings.theme === 'dark' || state.settings.theme === 'midnight';
+  const themeColorMap: Record<string, string> = {
+    paper: '#F7F4EE',
+    light: '#FFFFFF',
+    dark: '#20211F',
+    ocean: '#E8F4F8',
+    forest: '#F0F4EF',
+    sunset: '#FFF5E6',
+    lavender: '#F5F0F8',
+    midnight: '#1A1D2E'
+  };
+  const bgColor = state.settings.customBackground || themeColorMap[state.settings.theme] || '#F7F4EE';
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#20211F' : bgColor);
 }
 
 async function persist(): Promise<void> {
@@ -129,11 +154,13 @@ function render(): void {
 }
 
 function renderLibrary(): void {
-  const docs = [...state.documents].filter(doc => category === 'all' || (doc.kind ?? 'md') === category).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt));
+  const docs = [...state.documents].filter(doc => category === 'all' || (doc.kind ?? 'md') === category);
   const recent = state.documents.find(doc => doc.id === state.currentId);
-  app.innerHTML = libraryView(docs, state.documents, category, recent, icons, formatRelative);
+  app.innerHTML = libraryView(docs, state.documents, category, recent, icons, formatRelative, sortMode, viewLayout);
   bindCommonEvents();
   document.querySelectorAll<HTMLButtonElement>('[data-category]').forEach(button => button.addEventListener('click', () => { category = button.dataset.category as typeof category; render(); }));
+  document.querySelectorAll<HTMLButtonElement>('[data-layout]').forEach(button => button.addEventListener('click', () => { viewLayout = button.dataset.layout as ViewLayout; render(); }));
+  document.querySelector<HTMLSelectElement>('[data-sort]')?.addEventListener('change', event => { sortMode = (event.target as HTMLSelectElement).value as SortMode; render(); });
 }
 
 async function renderReader(): Promise<void> {
@@ -141,7 +168,10 @@ async function renderReader(): Promise<void> {
   if (!doc) { view = 'library'; render(); return; }
   const ticket = renderGeneration;
   const savedScrollY = doc.scrollY ?? 0;
-  if (doc.kind === 'pdf') {
+  const kind = doc.kind ?? 'md';
+
+  // PDF Reader
+  if (kind === 'pdf') {
     app.innerHTML = `<div class="reader-shell pdf-reader-shell"><header class="reader-bar"><button class="icon-button bare" data-view="library" aria-label="返回">${icons.back}</button><div class="reader-title"><strong>${escapeHtml(doc.name)}</strong><small>PDF · 离线阅读</small></div><span></span></header><main id="pdf-root"></main><div id="toast" class="toast"></div></div>`;
     bindCommonEvents();
     const [{ mountPdf }, data] = await Promise.all([import('./pdf-reader'), loadDocumentData(doc.id)]);
@@ -152,7 +182,79 @@ async function renderReader(): Promise<void> {
     delete doc.data;
     return;
   }
-  const isWord = doc.kind === 'word';
+
+  // CSV/TSV/Excel Reader
+  if (kind === 'csv' || kind === 'tsv' || kind === 'excel') {
+    app.innerHTML = `<div class="reader-shell csv-reader-shell">
+      <header class="reader-bar">
+        <button class="icon-button bare" data-view="library" aria-label="返回">${icons.back}</button>
+        <div class="reader-title"><strong>${escapeHtml(doc.name)}</strong><small>${kind.toUpperCase()} · 表格数据</small></div>
+        <div class="reader-tools">
+          <button type="button" class="icon-button bare" data-action="csv-settings" aria-label="表格设置">${icons.settings}</button>
+        </div>
+      </header>
+      <main id="csv-root" class="csv-reader-body"></main>
+      <div id="toast" class="toast"></div>
+    </div>`;
+    bindCommonEvents();
+    const { mountCsv } = await import('./csv-reader');
+    if (ticket !== renderGeneration) return;
+    cleanupReader = mountCsv(document.querySelector('#csv-root')!, doc, kind, state.settings);
+    return;
+  }
+
+  // JSON/YAML/XML/Code Reader
+  if (kind === 'json' || kind === 'yaml' || kind === 'xml' || kind === 'code') {
+    const typeLabel = kind === 'code' ? '代码' : kind.toUpperCase();
+    app.innerHTML = `<div class="reader-shell code-reader-shell">
+      <header class="reader-bar">
+        <button class="icon-button bare" data-view="library" aria-label="返回">${icons.back}</button>
+        <div class="reader-title"><strong>${escapeHtml(doc.name)}</strong><small>${typeLabel} · 语法高亮</small></div>
+        <div class="reader-tools">
+          <button type="button" class="icon-button bare" data-action="code-settings" aria-label="代码设置">${icons.settings}</button>
+        </div>
+      </header>
+      <main id="code-root" class="code-reader-body"></main>
+      <div id="toast" class="toast"></div>
+    </div>`;
+    bindCommonEvents();
+    const { mountCode } = await import('./code-reader');
+    if (ticket !== renderGeneration) return;
+    cleanupReader = mountCode(document.querySelector('#code-root')!, doc, kind, state.settings);
+    return;
+  }
+
+  // TXT Reader (uses MD styling)
+  if (kind === 'txt') {
+    restoringPosition = mode === 'read';
+    app.innerHTML = `<div class="reader-shell txt-reader-shell">
+      <header class="reader-bar">
+        <button class="icon-button bare" data-view="library" aria-label="返回">${icons.back}</button>
+        <div class="reader-title"><strong>${escapeHtml(doc.name)}</strong><small>TXT · 纯文本阅读</small></div>
+        <div class="reader-tools">
+          <button type="button" class="icon-button bare" data-action="search" aria-label="搜索">${icons.search}</button>
+        </div>
+      </header>
+      ${mode === 'read' ? `<div id="search-bar" class="search-bar ${searchTerm ? 'visible' : ''}"><span>${icons.search}</span><input id="search-input" placeholder="在文档中查找" value="${escapeHtml(searchTerm)}"><button type="button" data-action="close-search">${icons.close}</button></div>` : ''}
+      <main id="markdown-body" class="markdown-body txt-body"></main>
+      ${mode === 'read' ? '<footer class="reading-controls text-controls"><button data-text-zoom="-1" aria-label="缩小">A−</button><span data-text-size></span><button data-text-zoom="1" aria-label="放大">A＋</button><small>双指缩放 · 记住位置</small></footer>' : ''}
+      <div id="toast" class="toast"></div>
+    </div>`;
+    bindReaderEvents();
+    const body = document.querySelector<HTMLElement>('#markdown-body')!;
+    body.innerHTML = `<pre class="txt-content">${escapeHtml(doc.content)}</pre>`;
+    bindTextZoom(body, doc, state.settings.fontSize, recordPosition);
+    applySearchHighlight(body, searchTerm);
+    requestAnimationFrame(() => {
+      if (ticket !== renderGeneration) return;
+      if (!searchTerm) window.scrollTo(0, savedScrollY);
+      restoringPosition = false;
+    });
+    return;
+  }
+
+  // MD/Word Reader (original logic)
+  const isWord = kind === 'word';
   const isEditing = mode === 'edit';
   restoringPosition = mode === 'read';
   const modeLabel = editMode === 'live' ? '即时渲染' : '源码模式';
@@ -202,21 +304,51 @@ function renderSettings(): void {
   app.innerHTML = `<div class="app-shell settings-shell">
     <header class="simple-header"><button class="icon-button bare" data-view="library">${icons.back}</button><h1>阅读设置</h1><span></span></header>
     <main>
-      <h2>主题</h2><section class="setting-card"><div class="theme-grid">${themeOption('paper','纸白','柔和')}${themeOption('light','明亮','清爽')}${themeOption('dark','深色','夜读')}</div></section>
+      <h2>主题</h2><section class="setting-card"><div class="theme-grid">${themeOption('paper','纸白','柔和')}${themeOption('light','明亮','清爽')}${themeOption('dark','深色','夜读')}${themeOption('ocean','海蓝','沉静')}${themeOption('forest','森绿','自然')}${themeOption('sunset','落日','温暖')}${themeOption('lavender','紫藤','雅致')}${themeOption('midnight','墨夜','深邃')}</div></section>
+      <section class="setting-card live-preview-card">
+        <div class="setting-row preview-heading"><div><strong>实时预览</strong><small>主题与自定义色彩即时生效</small></div></div>
+        <div class="theme-live-preview">
+          <p class="preview-text">轻阅让离线阅读回到<span class="preview-emphasis">纯粹与专注</span>，行内代码如 <code>DataFrame</code> 与正文自然相融。</p>
+          <table class="preview-table"><thead><tr><th>格式</th><th>状态</th></tr></thead><tbody><tr><td>Markdown</td><td>读写</td></tr><tr><td>CSV</td><td>表格</td></tr></tbody></table>
+          <pre class="preview-json"><code>{ "offline": <span class="json-boolean">true</span>, "themes": <span class="json-number">8</span> }</code></pre>
+        </div>
+        <div class="custom-colors">
+          <label class="custom-color-field"><span>自定义背景色</span><input type="color" data-custom-background value="${state.settings.customBackground ?? '#f6f3ed'}"></label>
+          <label class="custom-color-field"><span>自定义强调色</span><input type="color" data-custom-accent value="${state.settings.customAccent ?? '#315b52'}"></label>
+          <button class="custom-color-reset" data-action="reset-colors">重置</button>
+        </div>
+      </section>
       <h2>排版</h2><section class="setting-card">
         <div class="setting-row"><div><strong>正文字号</strong><small>调整 Markdown 内容的大小</small></div><div class="font-stepper"><button data-font="-1">A−</button><span>${state.settings.fontSize}</span><button data-font="1">A＋</button></div></div>
+        <div class="setting-row"><div><strong>行间距</strong><small>控制段落之间的呼吸感</small></div><div class="mini-segment"><button data-line-height="compact" class="${state.settings.lineHeight === 'compact' ? 'active':''}">紧凑</button><button data-line-height="normal" class="${state.settings.lineHeight === 'normal' ? 'active':''}">适中</button><button data-line-height="relaxed" class="${state.settings.lineHeight === 'relaxed' ? 'active':''}">宽松</button></div></div>
         <div class="setting-row"><div><strong>字体风格</strong><small>选择更适合你的阅读感觉</small></div><div class="mini-segment"><button data-font-style="sans" class="${state.settings.fontStyle === 'sans' ? 'active':''}">简洁</button><button data-font-style="serif" class="${state.settings.fontStyle === 'serif' ? 'active':''}">书卷</button></div></div>
         <div class="setting-row"><div><strong>页面宽度</strong><small>窄栏更适合专注阅读</small></div><div class="mini-segment"><button data-line-width="narrow" class="${state.settings.lineWidth === 'narrow' ? 'active':''}">窄栏</button><button data-line-width="wide" class="${state.settings.lineWidth === 'wide' ? 'active':''}">宽栏</button></div></div>
       </section>
-      <h2>关于轻阅</h2><section class="setting-card"><div class="about-row"><span>${icons.book}</span><div><strong>轻阅 1.4 · 离线文档阅读器</strong><small>支持 PDF 原版翻页与放大、Word（.docx）阅读、Markdown 阅读与编辑。导入后可离线查看；旧 .doc 暂不支持。Word 按手机屏幕重排，复杂版式可能不同。</small></div></div></section>
+      <h2>表格与代码默认</h2><section class="setting-card">
+        <div class="setting-row"><div><strong>代码 / JSON 字号</strong><small>等宽内容的默认大小</small></div><div class="font-stepper"><button data-code-font="-1">A−</button><span>${state.settings.codeFontSize}</span><button data-code-font="1">A＋</button></div></div>
+        <div class="setting-row"><div><strong>默认显示行号</strong><small>代码与结构化文件阅读</small></div><button class="switch ${state.settings.showLineNumbers ? 'on':''}" data-action="toggle-line-numbers" role="switch" aria-checked="${state.settings.showLineNumbers}"><i></i></button></div>
+        <div class="setting-row"><div><strong>CSV 默认字号</strong><small>表格内容的默认大小</small></div><div class="font-stepper"><button data-csv-font="-1">A−</button><span>${state.settings.csvFontSize}</span><button data-csv-font="1">A＋</button></div></div>
+        <div class="setting-row"><div><strong>CSV 斑马纹</strong><small>隔行浅底色区分数据行</small></div><button class="switch ${state.settings.csvZebraStripes ? 'on':''}" data-action="toggle-csv-zebra" role="switch" aria-checked="${state.settings.csvZebraStripes}"><i></i></button></div>
+        <div class="setting-row"><div><strong>CSV 冻结首行首列</strong><small>滚动时固定表头与索引</small></div><button class="switch ${state.settings.csvFreezeHeader ? 'on':''}" data-action="toggle-csv-freeze" role="switch" aria-checked="${state.settings.csvFreezeHeader}"><i></i></button></div>
+      </section>
+      <h2>关于轻阅</h2><section class="setting-card"><div class="about-row"><span>${icons.book}</span><div><strong>轻阅 1.7 · 多格式离线阅读器</strong><small>支持 Markdown 阅读与编辑、PDF 原版翻页缩放、Word（.docx）、TXT 纯文本、CSV / TSV 表格、Excel（.xlsx，预留入口）、JSON / YAML / XML 与常见代码文件（py / java / js / ts / html / css / sql / sh 等）。全部内容保存在本机，可离线查看；旧 .doc 暂不支持。</small></div></div></section>
       <p class="privacy-note">无需登录、没有网络同步、没有广告。</p>
     </main>
   </div>`;
   bindCommonEvents();
   document.querySelectorAll<HTMLButtonElement>('[data-theme-option]').forEach(button => button.addEventListener('click', () => { state.settings.theme = button.dataset.themeOption as Theme; void persist(); render(); }));
   document.querySelectorAll<HTMLButtonElement>('button[data-font]').forEach(button => button.addEventListener('click', () => { state.settings.fontSize = Math.min(24, Math.max(14, state.settings.fontSize + Number(button.dataset.font))); void persist(); render(); }));
+  document.querySelectorAll<HTMLButtonElement>('button[data-code-font]').forEach(button => button.addEventListener('click', () => { state.settings.codeFontSize = Math.min(24, Math.max(10, state.settings.codeFontSize + Number(button.dataset.codeFont))); void persist(); render(); }));
+  document.querySelectorAll<HTMLButtonElement>('button[data-csv-font]').forEach(button => button.addEventListener('click', () => { state.settings.csvFontSize = Math.min(24, Math.max(10, state.settings.csvFontSize + Number(button.dataset.csvFont))); void persist(); render(); }));
   document.querySelectorAll<HTMLButtonElement>('[data-font-style]').forEach(button => button.addEventListener('click', () => { state.settings.fontStyle = button.dataset.fontStyle as FontStyle; void persist(); render(); }));
   document.querySelectorAll<HTMLButtonElement>('[data-line-width]').forEach(button => button.addEventListener('click', () => { state.settings.lineWidth = button.dataset.lineWidth as 'narrow'|'wide'; void persist(); render(); }));
+  document.querySelectorAll<HTMLButtonElement>('button[data-line-height]').forEach(button => button.addEventListener('click', () => { state.settings.lineHeight = button.dataset.lineHeight as ReaderSettings['lineHeight']; void persist(); render(); }));
+  document.querySelector('[data-action="toggle-line-numbers"]')?.addEventListener('click', () => { state.settings.showLineNumbers = !state.settings.showLineNumbers; void persist(); render(); });
+  document.querySelector('[data-action="toggle-csv-zebra"]')?.addEventListener('click', () => { state.settings.csvZebraStripes = !state.settings.csvZebraStripes; void persist(); render(); });
+  document.querySelector('[data-action="toggle-csv-freeze"]')?.addEventListener('click', () => { state.settings.csvFreezeHeader = !state.settings.csvFreezeHeader; void persist(); render(); });
+  document.querySelector<HTMLInputElement>('[data-custom-background]')?.addEventListener('input', event => { state.settings.customBackground = (event.target as HTMLInputElement).value; applyAppearance(); void persist(); });
+  document.querySelector<HTMLInputElement>('[data-custom-accent]')?.addEventListener('input', event => { state.settings.customAccent = (event.target as HTMLInputElement).value; applyAppearance(); void persist(); });
+  document.querySelector('[data-action="reset-colors"]')?.addEventListener('click', () => { state.settings.customBackground = undefined; state.settings.customAccent = undefined; void persist(); render(); });
 }
 
 function themeOption(value: Theme, label: string, caption: string): string {

@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: '轻阅',
   webDir: 'dist',
   android: {
-    backgroundColor: '#F7F4EE'
+    backgroundColor: '#F2F2F7'
   }
 };
 

@@ -4,7 +4,18 @@ const STATE_KEY = 'md-reader-state-v1';
 const DOCS_DB = 'md-reader-documents';
 const STORE = 'documents';
 const FILES = 'files';
-export const defaultSettings: ReaderSettings = { theme: 'paper', fontStyle: 'sans', fontSize: 17, lineWidth: 'narrow' };
+export const defaultSettings: ReaderSettings = {
+  theme: 'paper',
+  fontStyle: 'sans',
+  fontSize: 17,
+  lineWidth: 'narrow',
+  lineHeight: 'normal',
+  codeFontSize: 14,
+  csvFontSize: 14,
+  showLineNumbers: true,
+  csvZebraStripes: true,
+  csvFreezeHeader: true
+};
 interface StateMeta {
   documents: Array<Omit<MarkdownDocument, 'content' | 'data'>>;
   currentId: string | null;

@@ -205,7 +205,7 @@ try {
   await page.click('[data-view="library"]');
   await page.setInputFiles('#file-input', pdf);
   await page.waitForSelector('.pdf-stage'); await page.click('[data-view="library"]');
-  assert.equal(await page.locator('[data-category="pdf"] small').textContent(), '1');
+  assert.match(await page.locator('[data-category="pdf"]').getAttribute('aria-label'), /1 份文档/);
 
   const word = { name: '手机阅读.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await wordFixture() };
   console.log('Checking Word…');
@@ -245,7 +245,21 @@ try {
   await page.waitForSelector('#markdown-body mark');
   await page.click('[data-view="library"]');
   await page.click('[data-category="all"]');
-  assert.equal(await page.locator('.document-card').count(), 3);
+  assert.equal(await page.locator('.document-row').count(), 3);
+  assert.equal(await page.locator('.format-badge').count(), 3);
+  const firstName = await page.locator('.document-row').first().getAttribute('data-search-name');
+  await page.fill('[data-library-search]', firstName);
+  assert.equal(await page.locator('.document-row:visible').count(), 1, 'Library search must filter file names');
+  await page.fill('[data-library-search]', 'no-such-document');
+  assert.equal(await page.locator('.document-row:visible').count(), 0);
+  assert.ok(await page.locator('[data-search-empty]').isVisible());
+  await page.fill('[data-library-search]', '');
+  assert.equal(await page.locator('.document-row:visible').count(), 3);
+  await page.click('[data-library-action="toggle-fab"]');
+  assert.ok(await page.locator('.fab-sheet').isVisible());
+  await page.screenshot({ path: resolve(screenshots, 'FAB-菜单.png'), animations: 'disabled' });
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.library-fab').getAttribute('aria-expanded'), 'false');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390), 'Library must fit a phone screen');
   await page.evaluate(async () => {
     await new Promise((resolve, reject) => {
@@ -261,7 +275,7 @@ try {
 
   await page.setInputFiles('#file-input', { name: '损坏.pdf', mimeType: 'application/pdf', buffer: Buffer.from('not a pdf') });
   await page.waitForFunction(() => document.querySelector('.toast.show')?.textContent.includes('不是有效的 PDF'));
-  assert.equal(await page.locator('.document-card').count(), 3);
+  assert.equal(await page.locator('.document-row').count(), 3);
   await page.evaluate(() => {
     const original = IDBDatabase.prototype.transaction;
     window.restoreTransactions = () => IDBDatabase.prototype.transaction = original;
@@ -270,10 +284,10 @@ try {
   await page.setInputFiles('#file-input', { ...word, name: '无法保存.docx' });
   await page.waitForFunction(() => document.querySelector('.toast.show')?.textContent.includes('导入失败'));
   await page.evaluate(() => window.restoreTransactions());
-  await page.reload(); await page.waitForSelector('.document-card');
-  assert.equal(await page.locator('.document-card').count(), 3);
+  await page.reload(); await page.waitForSelector('.document-row');
+  assert.equal(await page.locator('.document-row').count(), 3);
   console.log('Checking redesigned desk…');
-  await page.locator('[data-resume-doc]').press('Enter');
+  await page.locator('.document-open').first().press('Enter');
   await page.waitForSelector('#markdown-body');
   assert.equal(await page.locator('.reader-title strong').textContent(), word.name);
   await page.waitForFunction(() => window.scrollY > 900);
@@ -284,34 +298,38 @@ try {
   await page.click('[data-action="toggle-mode"]');
   await page.fill('#doc-name', longName);
   await page.click('[data-view="library"]');
-  await page.reload(); await page.waitForSelector('.document-card');
-  assert.equal(await page.locator('.document-card').first().getAttribute('aria-label'), `打开 ${longName}`);
+  await page.reload(); await page.waitForSelector('.document-row');
+  assert.equal(await page.locator('.document-open').first().getAttribute('aria-label'), `打开 ${longName}`);
   for (const width of [320, 390, 430, 1100]) {
     await page.setViewportSize({ width, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Desk must fit ${width}px`);
-    const tops = await page.locator('.document-cover').evaluateAll(items => items.map(item => item.getBoundingClientRect().top));
-    assert.ok(Math.abs(tops[0] - tops[1]) < 1, 'Covers in the same row must align');
+    const rows = await page.locator('.document-row').evaluateAll(items => items.map(item => {
+      const rect = item.getBoundingClientRect(); return { x: rect.x, width: rect.width, height: rect.height };
+    }));
+    assert.equal(rows.length, 3);
+    assert.ok(rows.every(row => row.height >= 72), 'Document rows must remain at least 72px high');
+    assert.ok(rows.every(row => Math.abs(row.x - rows[0].x) < 1 && Math.abs(row.width - rows[0].width) < 1), 'List rows must stay aligned');
     await page.screenshot({ path: resolve(screenshots, `书桌-${width}.png`), fullPage: true });
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.click('[data-view="settings"]');
-  assert.equal(await page.locator('.font-stepper span').textContent(), '17');
+  assert.equal(await page.locator('.font-stepper').first().locator('span').textContent(), '17');
   await page.click('button[data-font="1"]');
-  assert.equal(await page.locator('.font-stepper span').textContent(), '18');
+  assert.equal(await page.locator('.font-stepper').first().locator('span').textContent(), '18');
   await page.click('button[data-font="-1"]');
-  assert.equal(await page.locator('.font-stepper span').textContent(), '17');
+  assert.equal(await page.locator('.font-stepper').first().locator('span').textContent(), '17');
   await page.screenshot({ path: resolve(screenshots, '设置.png'), fullPage: true });
   await page.click('[data-theme-option="dark"]');
   await page.click('[data-view="library"]');
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('md-reader-state-v1')).settings.fontSize), 17);
   await page.screenshot({ path: resolve(screenshots, '书桌-深色.png'), fullPage: true });
-  await page.reload(); await page.waitForSelector('.document-card');
+  await page.reload(); await page.waitForSelector('.document-row');
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
   await page.click('[data-view="settings"]'); await page.click('[data-theme-option="paper"]'); await page.click('[data-view="library"]');
   await page.screenshot({ path: resolve(screenshots, '文档架.png'), fullPage: true });
   await page.click('[data-open-doc="legacy-md"]'); await page.waitForSelector('#markdown-body h1');
   assert.ok(await page.locator('#markdown-body').evaluate(body => parseFloat(getComputedStyle(body).fontSize)) >= 17);
   assert.deepEqual(errors, []); assert.deepEqual(external, []);
-  console.log('PASS: MD migration/editing/live preview/regex rules, invalid font recovery, PDF pixels/cache/swipe/pinch, Word images/pinch/search, offline positions, duplicates and quota rollback; desk layouts 320–1100px, aligned covers, long names, keyboard resume, theme persistence and font controls; no external requests or browser errors.');
+  console.log('PASS: MD migration/editing/live preview/regex rules, invalid font recovery, PDF pixels/cache/swipe/pinch, Word images/pinch/search, offline positions, duplicates and quota rollback; iOS document list/search/FAB at 320–1100px, aligned rows, long names, keyboard opening, theme persistence and font controls; no external requests or browser errors.');
 } finally { await browser.close(); }
