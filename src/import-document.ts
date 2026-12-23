@@ -1,79 +1,86 @@
 import DOMPurify from 'dompurify';
-import type { DocumentKind } from './types';
+import { AppError } from './errors';
+import { classifyFile, type FormatInfo } from './formats';
+import { inspectCsv } from './parsers/csv';
+import { plainTextFromMarkdown } from './markdown';
 
 export const MAX_FILE_BYTES = 80 * 1024 * 1024;
 
-export function documentKind(name: string): DocumentKind {
-  const lowerName = name.toLowerCase();
-
-  // PDF
-  if (/\.pdf$/i.test(lowerName)) return 'pdf';
-
-  // Word
-  if (/\.docx$/i.test(lowerName)) return 'word';
-  if (/\.doc$/i.test(lowerName)) throw new Error('旧版 .doc 暂不支持，请先另存为 .docx 或 PDF 后打开。');
-
-  // Markdown
-  if (/\.(md|markdown|mdown|mkd)$/i.test(lowerName)) return 'md';
-
-  // Text
-  if (/\.txt$/i.test(lowerName)) return 'txt';
-
-  // CSV/TSV
-  if (/\.csv$/i.test(lowerName)) return 'csv';
-  if (/\.tsv$/i.test(lowerName)) return 'tsv';
-
-  // Excel
-  if (/\.(xlsx|xls)$/i.test(lowerName)) return 'excel';
-
-  // JSON
-  if (/\.json$/i.test(lowerName)) return 'json';
-
-  // YAML
-  if (/\.(yml|yaml)$/i.test(lowerName)) return 'yaml';
-
-  // XML
-  if (/\.xml$/i.test(lowerName)) return 'xml';
-
-  // Code files
-  if (/\.(py|java|js|ts|jsx|tsx|html|css|scss|sass|sql|sh|bash|c|cpp|h|hpp|go|rs|php|rb|swift|kt|dart|vue)$/i.test(lowerName)) return 'code';
-
-  throw new Error('不支持的文件格式。支持：MD、PDF、Word、TXT、CSV、Excel、JSON、YAML、XML 和常见代码文件。');
+export interface ImportStats {
+  lineCount?: number;
+  wordCount?: number;
+  rowCount?: number;
+  columnCount?: number;
 }
 
-export async function readDocument(name: string, data: ArrayBuffer): Promise<{ kind: DocumentKind; content: string }> {
-  if (data.byteLength > MAX_FILE_BYTES) throw new Error('文件超过 80 MB，请选择较小的文件。');
-  const kind = documentKind(name);
+export interface ImportPayload {
+  format: FormatInfo;
+  content?: string;
+  binary?: ArrayBuffer;
+  stats: ImportStats;
+}
 
-  // Text-based formats
-  if (kind === 'md' || kind === 'txt' || kind === 'json' || kind === 'yaml' || kind === 'xml' || kind === 'code') {
-    return { kind, content: new TextDecoder().decode(data).replace(/^\uFEFF/, '') };
+/** UTF-8 (with BOM) first, then GBK so Chinese CSV/TXT files stay readable. */
+export function decodeText(data: ArrayBuffer): { text: string; encoding: 'utf-8' | 'gbk' } {
+  const bytes = new Uint8Array(data);
+  if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) {
+    return { text: new TextDecoder('utf-8').decode(bytes.subarray(3)), encoding: 'utf-8' };
   }
-
-  // CSV/TSV
-  if (kind === 'csv' || kind === 'tsv') {
-    return { kind, content: new TextDecoder().decode(data).replace(/^\uFEFF/, '') };
+  if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) {
+    return { text: new TextDecoder('utf-16le').decode(bytes.subarray(2)), encoding: 'utf-8' };
   }
-
-  // Excel (placeholder for now)
-  if (kind === 'excel') {
-    return { kind, content: 'Excel 支持即将推出' };
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), encoding: 'utf-8' };
+  } catch {
+    try {
+      return { text: new TextDecoder('gbk').decode(bytes), encoding: 'gbk' };
+    } catch {
+      throw new AppError('E_ENCODING', '无法识别文件编码，请另存为 UTF-8 后重试。');
+    }
   }
+}
 
-  // PDF
-  if (kind === 'pdf') {
-    if (!new TextDecoder().decode(data.slice(0, 1024)).includes('%PDF-')) throw new Error('这个文件不是有效的 PDF。');
-    return { kind, content: '' };
+export async function readDocument(name: string, data: ArrayBuffer): Promise<ImportPayload> {
+  if (data.byteLength > MAX_FILE_BYTES) throw new AppError('E_FILE_TOO_LARGE', '文件超过 80 MB，请选择较小的文件。');
+  const format = classifyFile(name);
+  if (format.type === 'pdf') {
+    if (!new TextDecoder().decode(data.slice(0, 1024)).includes('%PDF-')) throw new AppError('E_INVALID_PDF', '这个文件不是有效的 PDF。');
+    return { format, binary: data, stats: {} };
   }
-
-  // Word
-  const mammoth = await import('mammoth/mammoth.browser');
-  const result = await mammoth.convertToHtml({ arrayBuffer: data }, { externalFileAccess: false });
-  const content = DOMPurify.sanitize(result.value, { FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'form'] });
-  const template = document.createElement('template');
-  template.innerHTML = content;
-  template.content.querySelectorAll('img').forEach(img => {
-    if (!/^data:image\//i.test(img.getAttribute('src') ?? '')) { img.removeAttribute('src'); img.alt = '外部图片（离线不加载）'; }
-  });
-  return { kind, content: template.innerHTML };
+  if (format.type === 'xlsx') {
+    const head = new Uint8Array(data.slice(0, 4));
+    if (head[0] !== 0x50 || head[1] !== 0x4B) throw new AppError('E_CORRUPT_FILE', '这个文件不是有效的 Excel（.xlsx）文件。');
+    return { format, binary: data, stats: {} };
+  }
+  if (format.type === 'docx') {
+    const mammoth = await import('mammoth/mammoth.browser');
+    let html: string;
+    try {
+      const result = await mammoth.convertToHtml({ arrayBuffer: data }, { externalFileAccess: false });
+      html = DOMPurify.sanitize(result.value, { FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'form'] });
+    } catch {
+      throw new AppError('E_CORRUPT_FILE', '这份 Word 文档无法解析，可能已损坏或不是有效的 .docx。');
+    }
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    template.content.querySelectorAll('img').forEach(img => {
+      if (!/^data:image\//i.test(img.getAttribute('src') ?? '')) {
+        img.removeAttribute('src');
+        img.alt = '外部图片（离线不加载）';
+      }
+    });
+    const content = template.innerHTML;
+    return { format, content, binary: data, stats: { wordCount: (template.content.textContent ?? '').replace(/\s+/g, '').length } };
+  }
+  const { text } = decodeText(data);
+  const content = text.replace(/^﻿/, '');
+  const stats: ImportStats = { lineCount: content.split('\n').length };
+  if (format.category === 'csv') {
+    const info = inspectCsv(content);
+    stats.rowCount = info.totalRows;
+    stats.columnCount = info.totalCols;
+  } else if (format.category === 'md' || format.category === 'txt') {
+    stats.wordCount = plainTextFromMarkdown(content).length;
+  }
+  return { format, content, stats };
 }

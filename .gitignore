@@ -8,4 +8,3 @@ Thumbs.db
 *.keystore
 public/pdf/
 work/
-scripts/*-tmp.mjs

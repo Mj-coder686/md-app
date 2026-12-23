@@ -50,10 +50,7 @@ public class ReaderFilesPlugin extends Plugin {
                 if (input == null) throw new Exception("文件无法读取");
                 String name = resolveName(uri);
                 String mime = getActivity().getContentResolver().getType(uri);
-                if (!name.contains(".")) {
-                    name += "application/pdf".equals(mime) ? ".pdf" :
-                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(mime) ? ".docx" : ".md";
-                }
+                if (!name.contains(".")) name += extensionForMime(mime);
                 file.put("name", name);
                 byte[] buffer = new byte[32768]; int read, total = 0;
                 while ((read = input.read(buffer)) != -1) {
@@ -65,6 +62,27 @@ public class ReaderFilesPlugin extends Plugin {
             } catch (Exception error) { file.put("error", error.getMessage() == null ? "文件无法读取，请从应用内重新打开。" : error.getMessage()); }
             enqueue(file);
         });
+    }
+    private static String extensionForMime(String mime) {
+        if (mime == null) return ".md";
+        switch (mime) {
+            case "application/pdf": return ".pdf";
+            case "application/vnd.openxmlformats-officedocument.wordprocessingml.document": return ".docx";
+            case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": return ".xlsx";
+            case "text/csv": case "application/csv": return ".csv";
+            case "text/tab-separated-values": return ".tsv";
+            case "application/json": case "text/json": return ".json";
+            case "application/x-yaml": case "text/yaml": case "text/x-yaml": return ".yaml";
+            case "application/xml": case "text/xml": return ".xml";
+            case "text/html": return ".html";
+            case "text/css": return ".css";
+            case "text/javascript": case "application/javascript": return ".js";
+            case "text/x-python": return ".py";
+            case "text/x-java-source": return ".java";
+            case "text/x-sql": return ".sql";
+            case "application/x-sh": case "text/x-sh": return ".sh";
+            default: return ".md";
+        }
     }
     private void enqueue(JSObject file) {
         synchronized (pending) { pending.add(file); }
