@@ -2,11 +2,17 @@
 
 一个用于手机本地阅读的轻量工具，支持 **Markdown、PDF、Word、CSV、TXT、JSON、YAML 和常见代码文件**，并预留 Excel 入口。无需登录，导入的文件保存在本机，断网也能继续阅读。
 
-[下载轻阅 1.6 与查看更新说明](https://github.com/Mj-coder686/md-app/releases/tag/v1.6.0) · [完整更新记录](CHANGELOG.md)
+[下载轻阅 1.6.1 与查看更新说明](https://github.com/Mj-coder686/md-app/releases/tag/v1.6.1) · [完整更新记录](CHANGELOG.md)
 
 旧 1.2 安装包被用户的小米手机管家标记为 `a.gray.BulimiaTGen.f`。目前不能确认误报，也尚未验证新包是否被该引擎放行。如果手机仍提示高风险，请先不要绕过提示安装。1.3 使用关闭调试标记的 release 构建，沿用旧证书以兼容覆盖升级。
 
 安装包与校验文件在版本页面的附件中提供。
+
+## 1.6.1 人物插画图标
+
+- 用户提供的蓝色人物插画已用于普通、圆形和 Android 自适应启动图标，同时更新网页 favicon 与 Apple 触控图标。
+- 修正 Android 8 及以上继续显示旧矢量图标的问题；原图等比裁切，不拉伸人物。
+- 图标原图保存在 `assets/qingyue-icon-source.jpg`，可通过 `scripts/generate-artwork-icons.py` 重新生成各尺寸资源。
 
 ## 1.6 iOS 极简效率界面
 
@@ -55,7 +61,7 @@
 
 ## 使用
 
-1. 在版本页面下载 `Qingyue-1.6.apk`。同一证书支持覆盖升级并保留本机文档和设置；手机仍报高风险时请暂停安装。
+1. 在版本页面下载 `Qingyue-1.6.1.apk`。同一证书支持覆盖升级并保留本机文档和设置；手机仍报高风险时请暂停安装。
 2. 点击右下角「＋」导入手机中的文档；也可以从其他应用选择用轻阅打开或分享给轻阅。
 3. 双指分开放大、捏合缩小；PDF 放大后拖动查看，恢复 100% 后左右滑动翻页。返回首页后，可从分类或最近阅读继续打开。
 
@@ -71,6 +77,8 @@ npm run dev
 npm run build
 npm run sync
 ```
+
+图标生成脚本需要 Python 与 Pillow：运行 `python scripts/generate-artwork-icons.py` 会从已保存的用户原图重建全部启动图标和网页图标。
 
 `npm run sync` 将构建资源复制到 Android 工程。Android 构建需要 JDK 21 和相应 Android SDK。release 关闭调试标记，但仍使用原有本机 Android Debug 证书，以便覆盖升级；维护者本机证书未提交到仓库。其他开发者自行构建可能无法覆盖现有安装。面向正式分发的签名迁移与小米警报排查仍需后续处理。
 
